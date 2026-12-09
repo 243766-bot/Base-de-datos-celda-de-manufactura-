@@ -18,6 +18,8 @@ CONFIG = {
     "database": os.getenv("WMS_DB_NAME", "wms_asrs"),
 }
 SCHEMA = Path(__file__).with_name("schema.sql")
+# Cuantos casilleros usa el modulo (el esquema crea 10; si el equipo define 9, basta cambiar esto)
+NUM_CASILLEROS = int(os.getenv("WMS_NUM_CASILLEROS", "10"))
 
 
 def crear_base_de_datos():
@@ -45,7 +47,8 @@ def _coord(f):
 def estado_estanteria(con):
     """Lista para el mapa del HMI de Ozuna (rojo = ocupado, verde = libre)."""
     cur = con.cursor(dictionary=True)
-    cur.execute("SELECT id, estado, pieza_id, hora_entrada FROM casilleros ORDER BY id")
+    cur.execute("SELECT id, estado, pieza_id, hora_entrada FROM casilleros WHERE id <= %s ORDER BY id",
+                (NUM_CASILLEROS,))
     filas = cur.fetchall()
     cur.close()
     # Cierra la transaccion implicita que abre el SELECT: sin esto la siguiente
@@ -63,7 +66,8 @@ def ingresar_pieza(con, codigo=None, origen="HMI"):
     try:
         con.start_transaction()
         # FOR UPDATE bloquea la fila: dos ordenes simultaneas no pueden tomar el mismo casillero
-        cur.execute("SELECT * FROM casilleros WHERE estado='LIBRE' ORDER BY id LIMIT 1 FOR UPDATE")
+        cur.execute("SELECT * FROM casilleros WHERE estado='LIBRE' AND id <= %s ORDER BY id LIMIT 1 FOR UPDATE",
+                    (NUM_CASILLEROS,))
         libre = cur.fetchone()
         if libre is None:
             con.rollback()
@@ -82,6 +86,41 @@ def ingresar_pieza(con, codigo=None, origen="HMI"):
         con.commit()
         return {"ok": True, "accion": "guardar", "casillero": libre["id"],
                 "pieza_id": pieza_id, "coord": _coord(libre)}
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        cur.close()
+
+
+def registrar_ingreso(con, casillero, codigo=None, origen="HMI"):
+    """Marca como ocupado un casillero ya elegido (por la HMI) una vez que el robot termino."""
+    cur = con.cursor(dictionary=True)
+    try:
+        con.start_transaction()
+        cur.execute("SELECT * FROM casilleros WHERE id=%s AND id <= %s FOR UPDATE",
+                    (casillero, NUM_CASILLEROS))
+        fila = cur.fetchone()
+        if fila is None:
+            con.rollback()
+            return {"ok": False, "error": f"El casillero {casillero} no existe"}
+        if fila["estado"] != "LIBRE":
+            con.rollback()
+            return {"ok": False, "error": f"El casillero {casillero} esta {fila['estado']}"}
+        cur.execute("INSERT INTO piezas (codigo) VALUES (%s)", (codigo,))
+        pieza_id = cur.lastrowid
+        cur.execute(
+            "UPDATE casilleros SET estado='OCUPADO', pieza_id=%s, hora_entrada=NOW() WHERE id=%s",
+            (pieza_id, casillero),
+        )
+        cur.execute(
+            "INSERT INTO movimientos (casillero_id, pieza_id, tipo, origen) "
+            "VALUES (%s, %s, 'ENTRADA', %s)",
+            (casillero, pieza_id, origen),
+        )
+        con.commit()
+        return {"ok": True, "accion": "guardar", "casillero": casillero,
+                "pieza_id": pieza_id, "coord": _coord(fila)}
     except Exception:
         con.rollback()
         raise

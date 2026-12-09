@@ -5,55 +5,58 @@ Broker sin usuario ni contraseña, solo para pruebas en red local. Puerto 1883.
 ## Flujo
 
 ```
-HMI   --(asrs/solicitud)-->  WMS  --(asrs/cmd)-->  ESP32
-ESP32 --(asrs/estado)----->  WMS y HMI
-WMS   --(asrs/inventario)->  mapa de la HMI (mensaje retenido)
-WMS   --(asrs/wms)-------->  HMI (resultado de la solicitud)
+HMI   --(asrs/cmd)------->  ESP32   (la HMI elige el casillero y manda la orden)
+WMS escucha asrs/cmd y guarda la orden pendiente
+ESP32 --(asrs/estado)---->  MOVIENDO ... IDLE   (o ERROR)
+WMS   aplica la orden en MySQL cuando llega IDLE (después de MOVIENDO)
+WMS   --(asrs/inventario)->  mapa de la HMI (retenido)
 ```
 
-El WMS decide el casillero libre al ingresar una pieza y manda al ESP32 la orden ya resuelta.
+El inventario solo cambia cuando el robot termina. Si el robot reporta `ERROR`, la orden pendiente se descarta y la base de datos no cambia.
 
 ## Topics
 
 | Topic | De → a | Contenido |
 |---|---|---|
-| `asrs/solicitud` | HMI → WMS | Pide ingresar o extraer una pieza |
-| `asrs/cmd` | WMS → ESP32 | Orden resuelta con casillero y coordenadas |
-| `asrs/estado` | ESP32 → todos | `IDLE`, `MOVIENDO` o `ERROR` |
-| `asrs/inventario` | WMS → HMI | Estado de cada casillero (retenido) |
-| `asrs/wms` | WMS → HMI | Resultado de la solicitud, ok o error |
-| `asrs/wms/status` | WMS → todos | `online` u `offline` (retenido) |
+| `asrs/cmd` | HMI → ESP32 (el WMS escucha) | Orden con el casillero ya elegido |
+| `asrs/estado` | ESP32 → todos | `{"estado":"IDLE"}`, `{"estado":"MOVIENDO"}` o `{"estado":"ERROR"}` |
+| `asrs/inventario` | WMS → HMI | Estado de todos los casilleros (retenido) |
+| `asrs/inventario/detalle` | WMS → HMI | Lo mismo, con la hora de entrada (retenido) |
+| `asrs/wms` | WMS → HMI | Resultado de cada orden aplicada, ok o error |
+| `asrs/wms/status` | WMS → todos | `{"wms":"online"}` u `{"wms":"offline"}` (retenido) |
 
 ## Mensajes
 
-Solicitud de la HMI:
+Orden de la HMI (el campo `codigo` es opcional):
 
 ```json
-{"accion": "ingresar", "codigo": "PZA-1"}
+{"accion": "ingresar", "casillero": 1, "codigo": "PZA-1"}
 {"accion": "extraer", "casillero": 3}
 ```
 
-Orden al ESP32:
-
-```json
-{"accion": "ingresar", "casillero": 1, "coord": {"theta1": null, "theta2": null, "z": null}}
-```
-
-Inventario:
+Inventario (siempre todos los casilleros, en minúsculas):
 
 ```json
 {"1": "libre", "2": "ocupado", "3": "libre"}
+```
+
+Inventario con detalle:
+
+```json
+{"2": {"estado": "ocupado", "hora": "2026-12-08T20:47:01"}, "3": {"estado": "libre"}}
 ```
 
 Respuesta del WMS:
 
 ```json
 {"ok": true, "accion": "ingresar", "casillero": 1}
-{"ok": false, "error": "Estanteria llena"}
+{"ok": false, "error": "El casillero 1 esta LIBRE. El robot ya se movio: revisar el casillero fisicamente."}
 ```
 
 ## Notas
 
-- Si el ESP32 reporta `ERROR`, el WMS avisa en `asrs/wms` pero no deshace el movimiento en la base de datos. Hay que revisar el casillero físicamente.
-- Las coordenadas (`theta1`, `theta2`, `z`) quedan en `null` hasta calibrar cada casillero.
+- El WMS publica el inventario al arrancar y cada vez que cambia algo.
+- Una orden pendiente que no termina en 180 segundos se descarta.
+- Si el WMS recibe una orden que no coincide con la base de datos (por ejemplo, ingresar a un casillero ocupado), avisa en `asrs/wms` y publica el inventario real.
+- El número de casilleros se configura con la variable `WMS_NUM_CASILLEROS` (por defecto 10).
 - Si la IP del broker cambia, se actualiza con la variable `MQTT_HOST`.

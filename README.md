@@ -7,8 +7,8 @@ Este repositorio contiene la parte de **base de datos e inventario** del módulo
 ## Qué hace
 
 - Maneja 10 casilleros de la estantería en arco, cada uno con estado (`LIBRE`, `OCUPADO`, `RESERVADO`, `FALLA`), pieza, hora de entrada y coordenadas del brazo SCARA (theta1, theta2, z).
-- **Ingresar:** busca el primer casillero libre, lo marca como ocupado y manda la orden al ESP32.
-- **Extraer:** libera el casillero indicado y manda la orden al ESP32.
+- La HMI elige el casillero y publica la orden en `asrs/cmd`; el WMS la guarda como pendiente.
+- **Cuando el robot termina** (`IDLE` después de `MOVIENDO`), el WMS aplica la orden: ingresar marca el casillero como ocupado con su hora de entrada, y extraer lo libera. Si el robot reporta `ERROR`, no cambia nada.
 - Cada operación es una transacción con bloqueo de filas (`SELECT ... FOR UPDATE`), para no asignar dos veces el mismo casillero.
 - Guarda el historial de entradas y salidas en la tabla `movimientos`.
 - Publica el mapa de casilleros (retenido) para que la HMI lo muestre.
@@ -48,6 +48,7 @@ set MQTT_HOST=192.168.0.18
 | `WMS_DB_USER` | `root` |
 | `WMS_DB_PASSWORD` | vacío |
 | `WMS_DB_NAME` | `wms_asrs` |
+| `WMS_NUM_CASILLEROS` | `10` |
 | `MQTT_HOST` | `192.168.0.18` |
 | `MQTT_PORT` | `1883` |
 
